@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>百葉箱シミュレーター（リアルタイムGUI）</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --ambient: #38bdf8;
+      --box: #22c55e;
+      --raw: #f97316;
+      --solar: #facc15;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .app {
+      max-width: 960px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+    .panel {
+      background: var(--panel);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+      align-items: center;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    label strong { color: var(--text); }
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    button {
+      background: #334155;
+      color: var(--text);
+      border: 1px solid #475569;
+      border-radius: 8px;
+      padding: 8px 14px;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    button:hover { background: #475569; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .stat {
+      background: rgba(15, 23, 42, 0.55);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .stat .k { font-size: 0.78rem; color: var(--muted); }
+    .stat .v { font-size: 1.25rem; font-weight: 700; margin-top: 2px; }
+    canvas {
+      width: 100%;
+      height: 420px;
+      display: block;
+      border-radius: 8px;
+      background: #0b1120;
+    }
+    .legend {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-top: 10px;
+    }
+    .legend span::before {
+      content: "";
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      border-radius: 2px;
+      margin-right: 6px;
+      vertical-align: -1px;
+      background: var(--c);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="panel">
+      <h1 style="margin:0 0 12px;font-size:1.25rem;">百葉箱シミュレーター（24時間リアルタイム描画）</h1>
+      <div class="controls">
+        <label>
+          <span>日射ピーク: <strong id="solarVal">800</strong> W/m²</span>
+          <input id="solarPeak" type="range" min="0" max="1200" step="50" value="800" />
+        </label>
+        <label>
+          <span>平均風速: <strong id="windVal">2.0</strong> m/s</span>
+          <input id="windBase" type="range" min="0" max="8" step="0.2" value="2.0" />
+        </label>
+        <label>
+          <span>気温振幅: <strong id="ampVal">6.0</strong> ℃</span>
+          <input id="tempAmp" type="range" min="0" max="14" step="0.5" value="6.0" />
+        </label>
+        <label>
+          <span>再生時刻: <strong id="hourVal">12:00</strong></span>
+          <input id="hourSlider" type="range" min="0" max="24" step="0.25" value="12" />
+        </label>
+      </div>
+      <div class="toolbar">
+        <button id="playBtn">一時停止</button>
+        <button id="calmBtn">無風テスト (0.0 m/s)</button>
+        <button id="resetBtn">初期値に戻す</button>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="k">真の外気温</div><div class="v" id="stAmbient" style="color:var(--ambient)">--℃</div></div>
+        <div class="stat"><div class="k">百葉箱内</div><div class="v" id="stBox" style="color:var(--box)">--℃</div></div>
+        <div class="stat"><div class="k">直射日光下</div><div class="v" id="stRaw" style="color:var(--raw)">--℃</div></div>
+        <div class="stat"><div class="k">放射誤差（箱 - 外）</div><div class="v" id="stErr">--℃</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <canvas id="chart" width="920" height="420"></canvas>
+      <div class="legend">
+        <span style="--c:var(--ambient)">外気温</span>
+        <span style="--c:var(--box)">百葉箱内</span>
+        <span style="--c:var(--raw)">直射日光下（裸の温度計）</span>
+        <span style="--c:var(--solar)">日射量（背景バー）</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("chart");
+    const ctx = canvas.getContext("2d");
+
+    const els = {
+      solarPeak: document.getElementById("solarPeak"),
+      windBase: document.getElementById("windBase"),
+      tempAmp: document.getElementById("tempAmp"),
+      hourSlider: document.getElementById("hourSlider"),
+      solarVal: document.getElementById("solarVal"),
+      windVal: document.getElementById("windVal"),
+      ampVal: document.getElementById("ampVal"),
+      hourVal: document.getElementById("hourVal"),
+      playBtn: document.getElementById("playBtn"),
+      calmBtn: document.getElementById("calmBtn"),
+      resetBtn: document.getElementById("resetBtn"),
+      stAmbient: document.getElementById("stAmbient"),
+      stBox: document.getElementById("stBox"),
+      stRaw: document.getElementById("stRaw"),
+      stErr: document.getElementById("stErr"),
+    };
+
+    let playing = true;
+    let simHour = 12.0;
+
+    function weatherAt(hour, solarPeak, windBase, tempAmp) {
+      const ambient = 20.0 + tempAmp * Math.sin(((hour - 8.0) * Math.PI) / 12.0);
+      const solar = hour >= 6 && hour <= 18
+        ? solarPeak * Math.sin(((hour - 6.0) * Math.PI) / 12.0)
+        : 0.0;
+      const wind = Math.max(0.0, windBase + 1.0 * Math.cos(((hour - 15.0) * Math.PI) / 12.0));
+      return { hour, ambient, solar, wind };
+    }
+
+    function simulate24h(solarPeak, windBase, tempAmp) {
+      const dt = 0.25;
+      let boxTemp = weatherAt(0, solarPeak, windBase, tempAmp).ambient;
+      let rawTemp = boxTemp;
+      const series = [];
+
+      for (let h = 0; h <= 24; h += dt) {
+        const w = weatherAt(h, solarPeak, windBase, tempAmp);
+        const rawTarget = w.ambient + (0.015 * w.solar) / (1.0 + 0.5 * w.wind);
+        rawTemp += (rawTarget - rawTemp) * (dt / 0.15);
+
+        const ventilation = 1.2 + 0.8 * w.wind;
+        const boxTarget = w.ambient + (0.0008 * w.solar) / ventilation;
+        const timeConstant = 0.6 / (1.0 + 0.3 * w.wind);
+        boxTemp += (boxTarget - boxTemp) * (dt / timeConstant);
+
+        series.push({ ...w, boxTemp, rawTemp });
+      }
+      return series;
+    }
+
+    function draw() {
+      const solarPeak = Number(els.solarPeak.value);
+      const windBase = Number(els.windBase.value);
+      const tempAmp = Number(els.tempAmp.value);
+
+      els.solarVal.textContent = solarPeak.toFixed(0);
+      els.windVal.textContent = windBase.toFixed(1);
+      els.ampVal.textContent = tempAmp.toFixed(1);
+
+      const hInt = Math.floor(simHour);
+      const mInt = Math.round((simHour - hInt) * 60);
+      els.hourVal.textContent = `${String(hInt).padStart(2, "0")}:${String(mInt % 60).padStart(2, "0")}`;
+      els.hourSlider.value = simHour;
+
+      const series = simulate24h(solarPeak, windBase, tempAmp);
+      const current = series.reduce((best, p) =>
+        Math.abs(p.hour - simHour) < Math.abs(best.hour - simHour) ? p : best
+      );
+
+      const err = current.boxTemp - current.ambient;
+      els.stAmbient.textContent = `${current.ambient.toFixed(1)}℃`;
+      els.stBox.textContent = `${current.boxTemp.toFixed(1)}℃`;
+      els.stRaw.textContent = `${current.rawTemp.toFixed(1)}℃`;
+      els.stErr.textContent = `${err >= 0 ? "+" : ""}${err.toFixed(2)}℃`;
+
+      const pad = { top: 24, right: 56, bottom: 40, left: 52 };
+      const w = canvas.width - pad.left - pad.right;
+      const h = canvas.height - pad.top - pad.bottom;
+
+      const minTemp = 0;
+      const maxTemp = 50;
+      const xOf = (hr) => pad.left + (hr / 24) * w;
+      const yTemp = (t) => pad.top + (1 - (t - minTemp) / (maxTemp - minTemp)) * h;
+      const ySolar = (s) => pad.top + (1 - s / 1200) * h;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // グリッド（温度・時刻）
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "12px system-ui, sans-serif";
+
+      for (let t = 0; t <= 50; t += 10) {
+        const y = yTemp(t);
+        ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(pad.left + w, y); ctx.stroke();
+        ctx.fillText(`${t}℃`, 8, y + 4);
+      }
+      for (let s = 0; s <= 1200; s += 300) {
+        const y = ySolar(s);
+        ctx.fillText(`${s}`, pad.left + w + 8, y + 4);
+      }
+      for (let hr = 0; hr <= 24; hr += 3) {
+        const x = xOf(hr);
+        ctx.beginPath(); ctx.moveTo(x, pad.top); ctx.lineTo(x, pad.top + h); ctx.stroke();
+        ctx.fillText(`${String(hr).padStart(2, "0")}:00`, x - 16, pad.top + h + 22);
+      }
+
+      // 日射量（背景バー）
+      ctx.fillStyle = "rgba(250, 204, 21, 0.16)";
+      for (const p of series) {
+        const x = xOf(p.hour);
+        const y = ySolar(p.solar);
+        ctx.fillRect(x - 2, y, 4, pad.top + h - y);
+      }
+
+      function strokeLine(getter, color, width = 2.5) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        series.forEach((p, i) => {
+          const x = xOf(p.hour);
+          const y = yTemp(getter(p));
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      }
+
+      strokeLine((p) => p.rawTemp, "#f97316", 2.5);
+      strokeLine((p) => p.ambient, "#38bdf8", 2.2);
+      strokeLine((p) => p.boxTemp, "#22c55e", 3.0);
+
+      // 現在時刻マーカー
+      const cx = xOf(simHour);
+      ctx.strokeStyle = "rgba(248, 250, 252, 0.65)";
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath(); ctx.moveTo(cx, pad.top); ctx.lineTo(cx, pad.top + h); ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const [val, color] of [
+        [current.rawTemp, "#f97316"],
+        [current.ambient, "#38bdf8"],
+        [current.boxTemp, "#22c55e"],
+      ]) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(cx, yTemp(val), 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    let lastTs = performance.now();
+    function tick(ts) {
+      const dtSec = (ts - lastTs) / 1000;
+      lastTs = ts;
+      if (playing) {
+        simHour = (simHour + dtSec * 1.5) % 24; // 実時間1秒 ≒ 1.5時間
+      }
+      draw();
+      requestAnimationFrame(tick);
+    }
+
+    els.playBtn.addEventListener("click", () => {
+      playing = !playing;
+      els.playBtn.textContent = playing ? "一時停止" : "再生";
+    });
+    els.calmBtn.addEventListener("click", () => {
+      els.windBase.value = "0.0";
+      draw();
+    });
+    els.resetBtn.addEventListener("click", () => {
+      els.solarPeak.value = "800";
+      els.windBase.value = "2.0";
+      els.tempAmp.value = "6.0";
+      simHour = 12.0;
+      draw();
+    });
+    els.hourSlider.addEventListener("input", (e) => {
+      simHour = Number(e.target.value);
+      draw();
+    });
+    for (const el of [els.solarPeak, els.windBase, els.tempAmp]) {
+      el.addEventListener("input", draw);
+    }
+
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
